@@ -20,18 +20,19 @@ import re
 import sys
 from pathlib import Path
 
-# a data-name line whose entire value is a bare []   ->   quote it as '[]'
-PATTERN = re.compile(r"^(\s*_\S+\s+)\[\]\s*$")
+# a data-name line whose entire value is a bare [...] (e.g. [] or [0.1]) -> quote it as '[...]'
+PATTERN = re.compile(r"^([ \t]*_\S+[ \t]+)(\[[^'\"\s]*\])[ \t]*$")
 
 
 def fix_text(text: str):
     """Return (new_text, n_lines_changed)."""
     out, changed = [], 0
     for line in text.splitlines(keepends=True):
-        m = PATTERN.match(line)
+        eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+        body = line[:-len(eol)] if eol else line
+        m = PATTERN.match(body)
         if m:
-            eol = "\n" if line.endswith("\n") else ""
-            out.append(f"{m.group(1).rstrip()} '[]'{eol}")
+            out.append(f"{m.group(1).rstrip()} '{m.group(2)}'{eol}")
             changed += 1
         else:
             out.append(line)

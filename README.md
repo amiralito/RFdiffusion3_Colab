@@ -58,18 +58,18 @@ RFD3            →   LigandMPNN          →   RF3
 |-------|---------|
 | 1     | Check the allocated GPU |
 | Setup | Name the run, mount Google Drive, set the per-run `WORK` directory, point at cached weights |
-| 2     | Install `rc-foundry[all]` |
-| 3     | Download RFD3 / LigandMPNN / RF3 weights (skips if already cached) |
-| 4     | Upload or fetch the target structure |
-| 5     | *(Symmetric only)* align the symmetry axis to z and idealise, with a fold-preservation guard |
+| 2     | Install `rc-foundry[all] >= 1.0.0` (removes conflicting `torchvision`/`torchaudio`, verifies versions & imports) |
+| 3     | Download RFD3 / LigandMPNN / ProteinMPNN / RF3 weights (verifies each file, skips if cached) |
+| 4     | Upload (PDB/CIF) or fetch the target structure (auto-falls back to `.cif` for large RCSB assemblies) |
+| 5     | *(Symmetric only)* align the Cn symmetry axis to z (C2 via Kabsch, C3+ via COM-ring SVD) and idealise, with a fold-preservation guard |
 | 6     | Strip ligands / trim residues (keeps the model within GPU memory) |
-| 7     | Build the RFD3 `input.json` from form fields |
-| 7 · advanced | Paste raw RFD3 YAML to override the form (full field control) |
-| 8     | Run RFD3 backbone generation |
-| 9     | LigandMPNN sequence design → auto CIF repair + binder FASTA export |
-| 10    | RF3 refold / validation |
-| 11    | Collect confidence metrics and rank designs |
-| 12    | Download / persist results |
+| 7     | Build the RFD3 `input.json` from form fields (`INPUT_PDB = "auto"` picks up step 6 automatically) |
+| 7 · advanced | Paste raw RFD3 YAML to override the form (full field control; supports `__TARGET__` and `__WORK__`) |
+| 8     | Run RFD3 backbone generation (auto-syncs symmetry flag & avoids Foundry 1.0.0 bug #418) |
+| 9     | LigandMPNN / ProteinMPNN sequence design (single model load) → auto CIF repair + binder FASTA export |
+| 10    | RF3 refold / validation (single model load, per-design resume & early stopping) |
+| 11    | Collect `*_summary_confidences.json` metrics and rank designs |
+| 12    | Download / persist results (verifies Drive is actually mounted) |
 
 ## Configuring a design
 
@@ -111,11 +111,12 @@ cell overrides the form.
 - `FIXED_CHAINS` — keep the target chains fixed so **only the binder is designed** (otherwise
   MPNN redesigns the target sequence too).
 - `TIE_CHAINS` — *(symmetric only)* tie binder subunit chains to one shared sequence
-  (`--homo_oligomer_chains`), required so a symmetric cap keeps its symmetry.
+  (`homo_oligomer_chains`), required so a symmetric cap keeps its symmetry.
 - `DIFFUSION_BATCH_SIZE` *(Step 8)* — designs per forward pass; lower it if a large target OOMs.
-Total designs per job = `N_BATCHES` x `DIFFUSION_BATCH_SIZE` (the cell prints the total).
-- The cell auto-locates the LigandMPNN checkpoint and passes the required
-  `--checkpoint_path` / `--is_legacy_weights` (unlike `rfd3`/`rf3`, MPNN does not auto-discover weights).
+  Total designs per job = `N_BATCHES` x `DIFFUSION_BATCH_SIZE` (the cell prints the total).
+- The cell locates the exact checkpoint matching `MODEL_TYPE` (`ligand_mpnn` or `protein_mpnn`)
+  and loads `MPNNInferenceEngine` once in a dedicated subprocess so weights aren't reloaded per
+  backbone and GPU VRAM is freed afterwards.
 - After the run it **repairs the output CIFs** so they open in ChimeraX/PyMOL and **writes
   `binder_sequences.fasta`** — the designed binder sequence from every structure, in one file.
 
@@ -166,6 +167,13 @@ python3 extract_binder_fastas.py /path/to/mpnn_out --target-chains B,C,D,E,F,G
 
 ## Notes & gotchas
 
+- **Environment & versions** — Step 2 pins `rc-foundry[all]>=1.0.0` and removes Colab's
+  preinstalled `torchvision`/`torchaudio` first so `pip` on Python 3.13 never backtracks to
+  legacy `rc-foundry 0.1.9` or mixes it with `atomworks 3.1` / `biotite 2.0`. Do not run an
+  unpinned `pip install biotite` afterwards (`atomworks 3.0.x` requires `biotite==1.6.0`).
+- **Foundry 1.0.0 symmetry workaround** — `rc-foundry 1.0.0` enables `compile_model=True` by
+  default, which hits an `int64` symmetry-frame bug (Foundry #418). Step 8 keeps
+  `COMPILE_MODEL=False` by default and enforces it on symmetric runs.
 - **Memory** — RFD3 cost scales as O(N²) in tokens. Trim the input (Step 6) and strip ligands.
   `LOW_MEMORY=True`, a smaller `DIFFUSION_BATCH_SIZE`, and `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`
   all help; the biggest lever is a tighter residue window.
